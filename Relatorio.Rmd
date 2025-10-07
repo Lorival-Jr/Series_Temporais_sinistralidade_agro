@@ -1,0 +1,404 @@
+---
+title: ' '
+fontsize: 20pt
+output: 
+  html_document:
+    toc: true
+    toc_depth: 2
+    toc_float: True
+    theme: simplex
+linestretch: 1.5
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE)
+```
+
+<style>
+  body{
+    text-align: justify;
+    font-size: 16px
+    }
+  h4 {font-size:20px}
+  h5 {font-size:18px}
+  strong {fontsize:16px}
+</style>
+
+
+
+<style>
+  body{
+    text-align: justify;
+    }
+
+</style>
+
+<h3 style="text-align: center;">UNIVERSIDADE ESTADUAL DE MARINGÁ <br> CURSO DE CIÊNCIAS EXATAS <br> CURSO DE ESTATÍSTICA</h3>
+
+
+<br><br><br><br><br><br><br><br>
+
+<h3 style="text-align: center;">Lorival Coelho Junior</h3>
+
+<br><br><br><br><br><br><br><br>
+
+<h3 style="text-align: center;">Séries Temporais - Modelagem de dados de sinistro</h3>
+
+<br><br><br><br><br><br><br><br><br><br><br><br><br><br><br><br><br><br><br><br>
+
+<h3 style="text-align: center;">Maringá <br> 2025</h3>
+<div style="page-break-after: always;"></div>
+
+
+
+
+
+## Introdução
+
+## Sobre os dados
+
+Olhando para os primeiros dados temos
+```{r, echo =FALSE}
+suppressWarnings(library(lubridate))
+suppressWarnings(library(forecast))
+suppressWarnings(library(dplyr))
+suppressWarnings(library(tidyr))
+
+d14 <- read.csv('rural\\S_RURAL_2014.csv', sep = ';')
+d15 <- read.csv('rural\\S_RURAL_2015.csv', sep = ';')
+d16 <- read.csv('rural\\S_RURAL_2016.csv', sep = ';')
+d17 <- read.csv('rural\\S_RURAL_2017.csv', sep = ';')
+d18 <- read.csv('rural\\S_RURAL_2018.csv', sep = ';')
+d19 <- read.csv('rural\\S_RURAL_2019.csv', sep = ';')
+d20 <- read.csv('rural\\S_RURAL_2020.csv', sep = ';')
+d21 <- read.csv('rural\\S_RURAL_2021.csv', sep = ';')
+
+bancos <- list(d14, d15, d16, d17, d18, d19, d20, d21)
+
+dados0 <- do.call(rbind,bancos)
+
+
+dados0$D_LIQ <- ifelse(dados0$D_LIQ == 0, NA, dados0$D_LIQ)
+
+colunas <- c('D_AVISO', 'D_LIQ', 'D_OCORR_IN', 'D_OCORR_FI')
+
+for (v in colunas){
+    dados0[v] = as.Date(ymd(dados0[[v]]))
+}
+
+head(dados0)
+```
+
+
+Daqui o mais importante serão as colunas,
+
+- INDENIZ: Sendo o valor da indenização pago pelo sinistro;
+
+- D_AVISO: Sendo a data em que o sinistro foi avisado;
+
+- COD_MOD: Sendo o código da modalidade do sinistro, como furto, agrícola, vida agricultor, entre outros;
+
+- CLUTURA: Sendo a cultura da plantação segurada.
+
+<br><br>
+
+Foi realizado um filtro,
+
+- COD_MOD = 10
+
+Sendo o código de Seguro agrícola, referente a sinistros causados por baixa produção, baixo valor de venda do soja, eventos climáticos extremos, entre outros eventos relacionados a produção agrícola.
+
+
+<br><br>
+
+Quanto aos cancelamentos, como estão com a mesma data de aviso eles zeram quando somados com os endossos emissão de sinistro, então não serão filtrados e nem excluídos da base.
+
+<br><br>
+
+Além disso, há dois valores bem extremos de indenização $R\$59.290.622$ e $R\$31.468.908,4$ que serão retirados por não ter certeza de sua validade, no entanto desses apenas o $R\$ 59.290.622$ faz parte da cultura de soja.
+
+```{r, echo = FALSE}
+dados0 = dados0[dados0$COD_MOD == 10,]
+dados0 = dados0[dados0$INDENIZ < 31468908,]
+```
+
+<br><br>
+
+Fora isso foi filtrado a cultura para realizar a análise por séries temporais para uma cultura apenas, a fim de obter homogeineidade entre os dadoss,
+
+- Série 1 - Cultura: 11310002 (Soja)
+
+<br><br>
+
+E por fim o valor da indenização foi dividido por 100.000 para otimização computacional e redução das notações científicas.
+
+
+```{r, echo = FALSE}
+soja  = dados0[dados0$CULTURA %in% c('11310002'),]
+soja$INDENIZ = soja$INDENIZ/100000
+```
+
+<br><br>
+
+Agora olhando a distribuição das indenizações para os dados,
+
+
+```{r, echo = FALSE}
+source('funcoes_graficas.R', encoding = 'UTF-8')
+
+histograma(soja, 'INDENIZ', ylab = 'Frequência',xlab = 'Indenização (R$100.000)')
+```
+
+
+<center> Figura 1: Distribuição da indenização de sinistro de cultura de milho </center>
+
+Nota-se, que a maioria dos sinistros se encontram nos valores mais baixos de indenização com poucos com valores maiores que 500.000
+
+
+
+```{r, echo = FALSE}
+soja$mes =as.Date(format(soja$D_AVISO, "%Y-%m-01"))
+
+dados1 <- soja %>%
+  group_by(mes) %>%
+  summarise(INDENIZ = sum(INDENIZ)) %>%
+  ungroup()
+
+todas_datas <- seq(min(dados1$mes, na.rm = T), max(dados1$mes, na.rm = T), by = "month")
+
+dados1 <- dados1 %>%
+  complete(mes = todas_datas, fill = list(INDENIZ = 0))
+
+dados1 = na.omit(dados1)
+
+d = min(dados1$mes); ano = year(d); mes = month(d) ; dia = day(d)
+
+
+serie_soja = ts(dados1$INDENIZ, start = c(ano,mes,dia), frequency = 12)
+
+
+ggplot(dados1, aes(x = mes, y = INDENIZ)) +
+  geom_line(color = "#2c4600", size = 1.2) +  
+  labs(title = "Série Temporal de sinistros de Soja",
+       x = "Data de aviso",
+       y = "Indenização (R$100.000)") +
+  theme_minimal() 
+```
+
+Analisando a série temporal dos sinistros de soja, vemos uma sazonalidade bem forte, com picos nos começos dos anos, e com valor baixo próximo a zero no restante do ano, não há tendência.
+
+<br><br>
+
+## Modelagem
+
+Aqui vamos realizar uma sequência de passos em busca de um modelo aceitável.
+
+<br>
+
+Incialmente olhando o ACF da série, nele vemos um padrão de alternância de uma curva de autocorrelação entre positivo e negativo.
+
+```{r, echo = FALSE}
+acf(serie_soja,48, main = 'ACF - Série')
+```
+
+
+<br><br>
+Realizando a primeira diferenciação em busca de estacionáridade.
+```{r}
+
+dados1$diff = c(NA,diff(dados1$INDENIZ))
+ggplot(dados1, aes(x = mes, y = diff)) +
+  geom_line(color = "#2c4600", size = 1.2) +  # Linha azul
+  labs(title = "Série Temporal de sinistros de Soja",
+       x = "Data de aviso",
+       y = "diff(Indenização (R$1.000.000))") +
+  theme_minimal() 
+```
+
+Notamos que a primeira diferenciação é suficiente para retirar a tendência,
+
+<br><br>
+
+Olhando o ACF do modelo, ARIMA(0,1,0),
+```{r}
+fit = Arima(serie_soja, order = c(0,1,0))
+
+acf(residuals(fit),48, main = 'ACF - Série')
+```
+
+
+Com isso, resta uma correlação bem forte nos lag 14, mostrando uma possível sazonalidade advinda das safras,
+
+<br><br>
+
+Ajustando também uma diferenciação no lag 14, 
+```{r}
+fit = Arima(serie_soja, order = c(0,1,0), seasonal = list(order=c(0,1,0),period=14))
+
+acf(residuals(fit),50, main = 'ACF - Série')
+```
+
+
+O problema nesse Lag é resolvido, no entanto ainda temos autocorrelação.
+
+
+<br><br>
+
+Agora testando o grau de MA,
+
+```{r}
+fit = Arima(serie_soja, order = c(0,1,1), seasonal = list(order=c(0,1,2),period=14))  #
+
+
+acf(residuals(fit),48, main = 'ACF - Série')
+```
+
+
+Temos assim, um modelo com a amaioria dos lags dentro do intervalo de confiança no modelo SARIMA(0,1,1)(0,1,2)[14].
+
+<br><br>
+
+Agora testando o grau de AR,
+
+```{r}
+fit = Arima(serie_soja, order = c(1,0,1), seasonal = list(order=c(0,1,2),period=14))  #
+acf(residuals(fit),100, main = 'ACF - Série')
+```
+
+Finalmente chegamos no modelo final,
+
+Temos assim, um modelo com os lags dentro do intervalo de confiança no modelo SARIMA(1,0,1)(0,1,2)[14]. No qual foi retirado o grau de diferenciação no lag 1 por ser desnecessário mante-lo.
+
+<br><br>
+
+Olhando o modelo criado pela função automática do R, a fim de comparação temos,
+
+```{r}
+auto = auto.arima(serie_soja,seasonal =  T)
+summary(auto)
+```
+
+Um modelo bem mais simples, e sem considerar a sazonalidade, mesmo com a forte sazonalidade visível na série. Comparando com o modelo encontrado,
+
+```{r, echo = FALSE}
+summary(fit)
+```
+
+Apenas pelas métricas de desempenho, como AIC, AICc e BIC, notamos que o modelo mais complexo é melhor, explicando bem mais da série, mesmo se penalizado pela quantidade de parâmetros a mais.
+
+Olhando os coeficientes vemos que nenhum deles é igual a zero, ou contém o zero no intervalo $\textrm{Coeficient} $\pm$ s.e$. Temos uma variância enorme, advindo dos grandes picos seguidos por valores próximos a zero.
+
+<br><br>
+
+Agora fazendo a análise do modelo encontrado para série temporal de soja,
+
+```{r, echo = FALSE}
+
+
+checkresiduals(fit) 
+
+
+```
+
+
+Notamos que os resíduos estão bem ruins, o modelo não podendo ser usado para realizar inferência. A fim de ajustar os pressupostos algumas transformações foram testadas, a melhor transformação obtida foi $Log(x + 1)$, na qual foi obtida normalidade nos resíduos, e sendo nosso modelo final. Porém também foi necessário fazer um novo filtro de data, devido a pouca quantidade de dados no fim da série estar inutilizando a previsão do modelo, assim o novo limite de tempo foi 2021-07-01.
+
+<br><br>
+
+```{r, echo = FALSE}
+serie_soja2 = ts(log(dados1[dados1$mes<= as.Date('2021-07-01'),]$INDENIZ + 1), start = c(ano,mes,dia), frequency = 12)
+```
+
+Aqui foi ajustado um SARIMA(5,1,2) (0,1,2)[13], diminuindo um mês na sazonaliadade, sendo esse melhor do que 12 ou 14 meses, ao contrário do modelo sem transformação.
+
+```{r}
+fit_log = Arima(serie_soja2, order = c(5,1,2), seasonal = list(order=c(0,1,2),period=13))
+checkresiduals(fit_log)
+       
+```
+
+Olhando os resíduos, eles tem um padrão bem mais aleatório, estando com exceção do lag 24 dentro da banda de confiança e com o Lag 14 bem próximo ao limite, quanto aos resídos eles se distribuem bem mais como uma normal.
+
+<br><br>
+
+```{r}
+shapiro.test(residuals(fit_log))
+```
+
+Considerando $\alpha=0.05$ os resíduos são normais de acordo com o teste de shapiro-wilk.
+
+<br><br>
+
+Agora indo olhar a previsão do modelo,
+
+
+```{r}
+ajustados = exp(fit_log$fitted) - 1
+
+plot( serie_soja, col = '#2c4600', lwd = 2, main = '', ylim = c(0,8000))
+lines(ajustados, col = 'red', lwd = 2)
+legend("topleft", 
+       legend = c("Série Original", "Valores Ajustados"), 
+       col = c("#2c4600", "red"), 
+       lwd = 2,
+       bty = "n") 
+```
+
+
+Vemos uma alta sobreposição da previsão no modelo, conseguindo prever a época de todos os picos, conseguindo captar a altura dos picos médios, tendo algum problema depois de 2020 devido a altura do pico de 2019 atípica.
+
+<br><br>
+Olhando a previsão futura agora
+
+```{r}
+
+a <- forecast(fit_log, h = 72)
+
+a$mean <- exp(a$mean) - 1
+a$lower <- exp(a$lower) - 1
+a$upper <- exp(a$upper) - 1
+a$fitted <- exp(a$fitted) - 1  
+
+df_forecast <- data.frame(
+  time = time(a$mean),
+  mean = a$mean,
+  lower = a$lower[, 2],  # Pegando o intervalo de 95%
+  upper = a$upper[, 2]
+)
+
+df_fitted <- data.frame(
+  time = time(a$fitted),
+  value = a$fitted
+)
+
+ggplot() +
+  geom_ribbon(data = df_forecast, aes(x = time, ymin = lower, ymax = upper), fill = "gray70", alpha = 0.5) +
+  geom_line(data = df_forecast, aes(x = time, y = mean), color = "red", size = 1.2) +
+  geom_line(data = df_fitted, aes(x = time, y = value), color = "blue", size = 1) + 
+  ggtitle("Previsão da Série Original") +
+  ylab("Valores Originais") + scale_y_continuous(limits = c(0, 8000)) +
+  xlab("Tempo") +
+  theme_minimal()
+
+
+```
+
+A previsão continuando seguindo o padrão dos dados, conseguindo prever os dois próximos picos, e depois decaindo de forma que seja melhor não considerar essas previsões.
+
+<br><br>
+
+## Conclusão 
+
+Assim, foi obtido um modelo que seguiu os pressupostos sendo capaz de gerar previsões relevantes sobre as indenizações que serão pagas por sinistros de soja no próximo ano. O modelo final obtido foi um SARIMA(5,1,2)(0,1,2)[13] sobre a transformação log(x+1) da variável, com a seguinte fórmula
+
+\[
+(1 - \text{ar1} B + \text{ar2} B^2 - \text{ar3} B^3 + \text{ar4} B^4 + \text{ar5} B^5) (1 - B)(1 - B^{13}) y_t =
+\]
+\[
+(1 + \text{ma1} B + \text{ma2} B^2)(1 + \text{sma1} B^{13} + \text{sma2} B^{26}) \varepsilon_t
+\]
+
+<br><Br>
+
+
+
